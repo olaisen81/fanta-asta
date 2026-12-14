@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useMemo, useEffect } from 'react';
+import React, { useState, useMemo, useEffect, useCallback } from 'react';
 import {
   UserPlus,
   PlusCircle,
@@ -12,6 +12,9 @@ import {
   UserCheck,
   X,
   Sparkles,
+  Filter,
+  RotateCcw,
+  Snowflake,
 } from 'lucide-react';
 import { useSearchParams } from 'next/navigation';
 import { Player, PlayerRole, Team } from '../../lib/supabase/types';
@@ -74,55 +77,117 @@ export function QuickAssignCard({
     return roster.filter((r) => r.season_id === activeSeasonId);
   }, [roster, activeSeasonId]);
 
-  // Mappa dei calciatori già assegnati nella stagione attiva
+  // Mappa dei calciatori già assegnati nella stagione attiva (con info sessione)
   const purchasedMap = useMemo(() => {
-    const map = new Map<string, { teamName: string; price: number }>();
+    const map = new Map<string, { teamName: string; price: number; session?: 'initial' | 'repair' }>();
     for (const r of currentSeasonRoster) {
       if (r.is_released) continue;
       const team = teams.find((t) => t.id === r.team_id);
       const teamName = team ? team.name : 'Squadra';
-      if (r.player_id) map.set(r.player_id, { teamName, price: r.price });
-      map.set(r.player_name.toLowerCase().trim(), { teamName, price: r.price });
+      const info = { teamName, price: r.price, session: r.session };
+      if (r.player_id) map.set(r.player_id, info);
+      map.set(r.player_name.toLowerCase().trim(), info);
     }
     return map;
   }, [currentSeasonRoster, teams]);
 
-  // Conteggi complessivi
-  const activeRosterCount = useMemo(() => {
-    return currentSeasonRoster.filter((r) => !r.is_released).length;
-  }, [currentSeasonRoster]);
+  const isPlayerBought = useCallback(
+    (p: Player) => purchasedMap.has(p.id) || purchasedMap.has(p.name.toLowerCase().trim()),
+    [purchasedMap]
+  );
 
-  const freePlayersCount = useMemo(() => {
-    return Math.max(0, players.length - activeRosterCount);
-  }, [players.length, activeRosterCount]);
+  const normalizedSearch = searchTerm.toLowerCase().trim();
+
+  const matchesSearchTerm = useCallback(
+    (p: Player) => {
+      if (!normalizedSearch) return true;
+      return (
+        p.name.toLowerCase().includes(normalizedSearch) ||
+        p.team.toLowerCase().includes(normalizedSearch)
+      );
+    },
+    [normalizedSearch]
+  );
+
+  // Calciatori filtrati prima dello stato (rispettando ricerca e ruolo)
+  const playersBeforeStatus = useMemo(() => {
+    return players.filter((p) => {
+      if (selectedRole !== 'ALL' && p.role !== selectedRole) return false;
+      return matchesSearchTerm(p);
+    });
+  }, [players, selectedRole, matchesSearchTerm]);
+
+  // Conteggi dinamici per Stato
+  const statusCounts = useMemo(() => {
+    let bought = 0;
+    for (const p of playersBeforeStatus) {
+      if (isPlayerBought(p)) bought += 1;
+    }
+    return {
+      ALL: playersBeforeStatus.length,
+      FREE: playersBeforeStatus.length - bought,
+      BOUGHT: bought,
+    };
+  }, [playersBeforeStatus, isPlayerBought]);
+
+  // Conteggi dinamici per Ruolo (rispettando ricerca e stato)
+  const roleCounts = useMemo(() => {
+    const counts: Record<'ALL' | PlayerRole, number> = {
+      ALL: 0,
+      P: 0,
+      D: 0,
+      C: 0,
+      A: 0,
+    };
+    for (const p of players) {
+      if (!matchesSearchTerm(p)) continue;
+      const bought = isPlayerBought(p);
+      if (selectedStatus === 'FREE' && bought) continue;
+      if (selectedStatus === 'BOUGHT' && !bought) continue;
+      counts.ALL += 1;
+      counts[p.role] += 1;
+    }
+    return counts;
+  }, [players, selectedStatus, matchesSearchTerm, isPlayerBought]);
 
   // Filtraggio calciatori per autocompletamento
   const filteredPlayers = useMemo(() => {
-    const term = searchTerm.toLowerCase().trim();
-    return players
+    return playersBeforeStatus
       .filter((p) => {
-        const matchesRole = selectedRole === 'ALL' || p.role === selectedRole;
-        const matchesText =
-          !term ||
-          p.name.toLowerCase().includes(term) ||
-          p.team.toLowerCase().includes(term);
-
-        const isBought =
-          purchasedMap.has(p.id) || purchasedMap.has(p.name.toLowerCase().trim());
-        if (selectedStatus === 'FREE' && isBought) return false;
-        if (selectedStatus === 'BOUGHT' && !isBought) return false;
-
-        return matchesRole && matchesText;
+        if (selectedStatus === 'ALL') return true;
+        const isBought = isPlayerBought(p);
+        return selectedStatus === 'FREE' ? !isBought : isBought;
       })
       .sort((a, b) => {
-        const aBought = purchasedMap.has(a.id) || purchasedMap.has(a.name.toLowerCase().trim());
-        const bBought = purchasedMap.has(b.id) || purchasedMap.has(b.name.toLowerCase().trim());
+        const aBought = isPlayerBought(a);
+        const bBought = isPlayerBought(b);
         if (aBought !== bBought) {
           return aBought ? 1 : -1;
         }
         return a.name.localeCompare(b.name);
       });
-  }, [players, searchTerm, selectedRole, selectedStatus, purchasedMap]);
+  }, [playersBeforeStatus, selectedStatus, isPlayerBought]);
+
+  const filteredBreakdown = useMemo(() => {
+    let bought = 0;
+    for (const p of filteredPlayers) {
+      if (isPlayerBought(p)) bought += 1;
+    }
+    return {
+      bought,
+      free: filteredPlayers.length - bought,
+    };
+  }, [filteredPlayers, isPlayerBought]);
+
+  const hasActiveFilters = Boolean(
+    normalizedSearch || selectedRole !== 'ALL' || selectedStatus !== 'ALL'
+  );
+
+  const resetFilters = () => {
+    setSearchTerm('');
+    setSelectedRole('ALL');
+    setSelectedStatus('ALL');
+  };
 
   // Statistiche della squadra selezionata
   const selectedTeamStat = teamsStats.find((s) => s.team.id === selectedTeamId);
@@ -200,7 +265,11 @@ export function QuickAssignCard({
   const badge = selectedPlayer ? getRoleBadgeStyles(selectedPlayer.role) : null;
 
   return (
-    <div className="relative overflow-hidden rounded-3xl border border-indigo-500/40 bg-gradient-to-b from-[#111a2e] to-[#0c1322] p-4 sm:p-6 shadow-2xl space-y-4">
+    <div
+      className={`relative overflow-hidden rounded-3xl border bg-gradient-to-b from-[#111a2e] to-[#0c1322] p-4 sm:p-6 shadow-2xl space-y-4 transition-colors ${
+        currentSession === 'repair' ? 'border-sky-500/55 ring-1 ring-sky-500/20' : 'border-indigo-500/40'
+      }`}
+    >
       <div className="flex items-center justify-between border-b border-slate-800 pb-3">
         <div className="flex items-center gap-2">
           <div className="p-2 rounded-xl bg-indigo-500/20 text-indigo-400 border border-indigo-500/30">
@@ -272,6 +341,16 @@ export function QuickAssignCard({
         )}
       </div>
 
+      {currentSession === 'repair' && (
+        <div className="px-3 py-2 rounded-2xl bg-sky-500/15 border border-sky-500/35 text-xs text-sky-200 flex items-center gap-2">
+          <Snowflake className="h-4 w-4 text-sky-400 shrink-0" />
+          <span>
+            <strong>Modalità Mercato di Gennaio attiva:</strong> i calciatori assegnati resteranno
+            evidenziati in rosa e registrati nel Log Movimenti di Gennaio.
+          </span>
+        </div>
+      )}
+
       {/* Modal Bonus Crediti Riparazione */}
       <RepairBonusModal
         isOpen={showBonusModal}
@@ -328,7 +407,7 @@ export function QuickAssignCard({
                     key={r}
                     type="button"
                     onClick={() => setSelectedRole(r)}
-                    className={`px-2.5 py-1 rounded-lg text-xs font-semibold whitespace-nowrap transition-all ${
+                    className={`px-2.5 py-1 rounded-lg text-xs font-semibold whitespace-nowrap transition-all flex items-center gap-1 ${
                       isSelected
                         ? isAll
                           ? 'bg-indigo-600 text-white shadow-sm'
@@ -336,7 +415,16 @@ export function QuickAssignCard({
                         : 'bg-slate-800 text-slate-400 hover:text-white'
                     }`}
                   >
-                    {isAll ? 'Tutti' : `${r} - ${b?.label}`}
+                    <span>{isAll ? 'Tutti' : `${r} - ${b?.label}`}</span>
+                    <span
+                      className={`text-[10px] px-1 py-0.2 rounded-full ${
+                        isSelected
+                          ? 'bg-black/25 text-current'
+                          : 'bg-slate-900/90 text-slate-400'
+                      }`}
+                    >
+                      {roleCounts[r]}
+                    </span>
                   </button>
                 );
               })}
@@ -347,13 +435,16 @@ export function QuickAssignCard({
               <button
                 type="button"
                 onClick={() => setSelectedStatus('ALL')}
-                className={`px-2.5 py-0.5 rounded text-[11px] font-semibold whitespace-nowrap transition-all ${
+                className={`px-2 py-0.5 rounded text-[11px] font-semibold whitespace-nowrap flex items-center gap-1 transition-all ${
                   selectedStatus === 'ALL'
                     ? 'bg-slate-750 text-white'
                     : 'text-slate-400 hover:text-white'
                 }`}
               >
-                Tutti
+                <span>Tutti</span>
+                <span className="text-[10px] px-1 py-0.2 rounded-full bg-slate-950/70 border border-slate-700 text-slate-300">
+                  {statusCounts.ALL}
+                </span>
               </button>
               <button
                 type="button"
@@ -367,7 +458,7 @@ export function QuickAssignCard({
                 <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
                 <span>Svincolati</span>
                 <span className="text-[10px] px-1 py-0.2 rounded-full bg-emerald-950/60 border border-emerald-500/30 text-emerald-300">
-                  {freePlayersCount}
+                  {statusCounts.FREE}
                 </span>
               </button>
               <button
@@ -382,25 +473,78 @@ export function QuickAssignCard({
                 <CheckCircle2 className="h-2.5 w-2.5" />
                 <span>In Rosa</span>
                 <span className="text-[10px] px-1 py-0.2 rounded-full bg-indigo-950/60 border border-indigo-500/30 text-indigo-300">
-                  {activeRosterCount}
+                  {statusCounts.BOUGHT}
                 </span>
               </button>
             </div>
           </div>
 
+          {/* Riepilogo risultati filtrati sul totale */}
+          <div className="flex flex-wrap items-center justify-between gap-2 px-1 text-[11px] text-slate-400">
+            <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
+              <Filter className="h-3 w-3 text-indigo-400 shrink-0" />
+              <span>
+                Mostrati{' '}
+                <strong className={hasActiveFilters ? 'text-indigo-300' : 'text-white'}>
+                  {filteredPlayers.length}
+                </strong>{' '}
+                su <strong className="text-slate-200">{players.length}</strong> calciatori
+              </span>
+              {selectedStatus === 'ALL' && (
+                <>
+                  <span className="text-slate-600">·</span>
+                  <span className="text-emerald-400/90 font-medium">
+                    {filteredBreakdown.free} svincolati
+                  </span>
+                  <span className="text-slate-600">·</span>
+                  <span className="text-indigo-300/90 font-medium">
+                    {filteredBreakdown.bought} in rosa
+                  </span>
+                </>
+              )}
+            </div>
+
+            {hasActiveFilters && (
+              <button
+                type="button"
+                onClick={resetFilters}
+                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-semibold bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 transition-colors"
+              >
+                <RotateCcw className="h-2.5 w-2.5 text-slate-400" />
+                <span>Resetta filtri</span>
+              </button>
+            )}
+          </div>
+
           {/* Lista Risultati Calciatori */}
           <div className="space-y-1.5 max-h-60 overflow-y-auto pr-1">
             {filteredPlayers.length === 0 ? (
-              <div className="py-4 text-center text-xs text-slate-400 bg-slate-900/40 rounded-xl border border-slate-800/60 p-3">
-                <p>Nessun calciatore trovato per "{searchTerm}".</p>
-                <button
-                  type="button"
-                  onClick={onOpenManualModal}
-                  className="mt-2 inline-flex items-center gap-1 px-3 py-1 rounded-lg text-xs font-semibold bg-indigo-600 text-white"
-                >
-                  <PlusCircle className="h-3 w-3" />
-                  Aggiungi "{searchTerm || 'Calciatore'}" Manualmente
-                </button>
+              <div className="py-4 text-center text-xs text-slate-400 bg-slate-900/40 rounded-xl border border-slate-800/60 p-3 space-y-2">
+                <p>
+                  {searchTerm.trim()
+                    ? `Nessun calciatore trovato per "${searchTerm.trim()}" con i filtri selezionati.`
+                    : 'Nessun calciatore corrisponde ai filtri selezionati.'}
+                </p>
+                <div className="flex flex-wrap items-center justify-center gap-2">
+                  {hasActiveFilters && (
+                    <button
+                      type="button"
+                      onClick={resetFilters}
+                      className="inline-flex items-center gap-1 px-3 py-1 rounded-lg text-xs font-semibold bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700"
+                    >
+                      <RotateCcw className="h-3 w-3" />
+                      Resetta filtri
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={onOpenManualModal}
+                    className="inline-flex items-center gap-1 px-3 py-1 rounded-lg text-xs font-semibold bg-indigo-600 hover:bg-indigo-500 text-white"
+                  >
+                    <PlusCircle className="h-3 w-3" />
+                    Aggiungi "{searchTerm.trim() || 'Calciatore'}" Manualmente
+                  </button>
+                </div>
               </div>
             ) : (
               filteredPlayers.map((player) => {
@@ -408,13 +552,16 @@ export function QuickAssignCard({
                   purchasedMap.get(player.id) ||
                   purchasedMap.get(player.name.toLowerCase().trim());
                 const isBought = Boolean(boughtInfo);
+                const isBoughtInRepair = boughtInfo?.session === 'repair';
                 const b = getRoleBadgeStyles(player.role);
 
                 return (
                   <div
                     key={player.id}
                     className={`flex items-center justify-between p-2 rounded-xl border transition-all ${
-                      isBought
+                      isBoughtInRepair
+                        ? 'border-sky-400/50 bg-sky-950/35 shadow-sm shadow-sky-950/40'
+                        : isBought
                         ? 'border-slate-800 bg-slate-900/20 opacity-50'
                         : 'border-slate-800 bg-slate-900/80 hover:bg-slate-850 hover:border-slate-700'
                     }`}
@@ -426,8 +573,13 @@ export function QuickAssignCard({
                         {player.role}
                       </span>
                       <div className="min-w-0">
-                        <div className="font-semibold text-xs text-white truncate">
-                          {player.name}
+                        <div className="font-semibold text-xs text-white truncate flex items-center gap-1.5">
+                          <span className="truncate">{player.name}</span>
+                          {isBoughtInRepair && (
+                            <span className="text-[9px] px-1.5 py-0.2 rounded bg-sky-500/25 text-sky-200 border border-sky-400/40 font-bold shrink-0">
+                              ❄️ Gennaio
+                            </span>
+                          )}
                         </div>
                         <div className="text-[10px] text-slate-400">
                           {player.team} · Quotazione: {player.initial_price} FM
@@ -437,7 +589,14 @@ export function QuickAssignCard({
 
                     <div className="shrink-0 ml-2">
                       {isBought ? (
-                        <span className="text-[10px] text-emerald-400 font-medium px-2 py-0.5 rounded bg-emerald-500/10 border border-emerald-500/20">
+                        <span
+                          className={`text-[10px] font-semibold px-2 py-0.5 rounded border ${
+                            isBoughtInRepair
+                              ? 'text-sky-200 bg-sky-500/20 border-sky-400/40'
+                              : 'text-emerald-400 bg-emerald-500/10 border-emerald-500/20'
+                          }`}
+                        >
+                          {isBoughtInRepair ? '❄️ ' : ''}
                           {boughtInfo?.teamName} ({boughtInfo?.price} FM)
                         </span>
                       ) : (

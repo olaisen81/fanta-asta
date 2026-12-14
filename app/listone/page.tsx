@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useMemo, useRef, useEffect } from 'react';
+import React, { useState, useMemo, useRef, useEffect, useCallback } from 'react';
 import { useRouter } from 'next/navigation';
 import { useAuction } from '../../context/auction-context';
 import { PlayerRole, Player } from '../../lib/supabase/types';
@@ -18,6 +18,7 @@ import {
   FileSpreadsheet,
   AlertCircle,
   Sparkles,
+  RotateCcw,
 } from 'lucide-react';
 import Link from 'next/link';
 import { ListoneSkeleton } from '../../components/auction/skeletons';
@@ -103,25 +104,50 @@ export default function ListonePage() {
 
   // Mappa dei calciatori acquistati (solo stagione corrente e non svincolati)
   const purchasedMap = useMemo(() => {
-    const map = new Map<string, { teamName: string; price: number }>();
+    const map = new Map<string, { teamName: string; price: number; session?: 'initial' | 'repair' }>();
     for (const r of currentSeasonRoster) {
       if (r.is_released) continue;
       const team = teams.find((t) => t.id === r.team_id);
       const teamName = team ? team.name : 'Squadra';
-      if (r.player_id) map.set(r.player_id, { teamName, price: r.price });
-      map.set(r.player_name.toLowerCase().trim(), { teamName, price: r.price });
+      const info = { teamName, price: r.price, session: r.session };
+      if (r.player_id) map.set(r.player_id, info);
+      map.set(r.player_name.toLowerCase().trim(), info);
     }
     return map;
   }, [currentSeasonRoster, teams]);
 
-  // Conteggi complessivi
-  const activeRosterCount = useMemo(() => {
-    return currentSeasonRoster.filter((r) => !r.is_released).length;
-  }, [currentSeasonRoster]);
+  // Mappa dei calciatori svincolati a gennaio nella stagione corrente
+  const releasedMap = useMemo(() => {
+    const map = new Map<string, { teamName: string; refund: number }>();
+    for (const r of currentSeasonRoster) {
+      if (!r.is_released) continue;
+      const team = teams.find((t) => t.id === r.team_id);
+      const teamName = team ? team.name : 'Squadra';
+      const info = { teamName, refund: r.refund_amount || 0 };
+      if (r.player_id) map.set(r.player_id, info);
+      map.set(r.player_name.toLowerCase().trim(), info);
+    }
+    return map;
+  }, [currentSeasonRoster, teams]);
 
-  const freePlayersCount = useMemo(() => {
-    return Math.max(0, players.length - activeRosterCount);
-  }, [players.length, activeRosterCount]);
+  const isPlayerBought = useCallback(
+    (player: Player) =>
+      purchasedMap.has(player.id) || purchasedMap.has(player.name.toLowerCase().trim()),
+    [purchasedMap]
+  );
+
+  // Conteggi complessivi sul listone caricato
+  const globalCounts = useMemo(() => {
+    let bought = 0;
+    for (const p of players) {
+      if (isPlayerBought(p)) bought += 1;
+    }
+    return {
+      total: players.length,
+      bought,
+      free: players.length - bought,
+    };
+  }, [players, isPlayerBought]);
 
   // Lista di tutti i club unici di Serie A presenti nel listone
   const allClubs = useMemo(() => {
@@ -160,33 +186,115 @@ export default function ListonePage() {
     }
   };
 
-  // Filtraggio lista calciatori
-  const filteredPlayers = useMemo(() => {
-    const term = searchTerm.toLowerCase().trim();
+  const normalizedSearch = searchTerm.toLowerCase().trim();
 
+  const matchesSearchTerm = useCallback(
+    (player: Player) => {
+      if (!normalizedSearch) return true;
+      return (
+        player.name.toLowerCase().includes(normalizedSearch) ||
+        player.team.toLowerCase().includes(normalizedSearch)
+      );
+    },
+    [normalizedSearch]
+  );
+
+  // Conteggi dinamici per Stato (rispettando ricerca, club e ruolo)
+  const playersBeforeStatus = useMemo(() => {
     return players.filter((player) => {
-      // Filtro ruolo
       if (selectedRole !== 'ALL' && player.role !== selectedRole) return false;
-
-      // Filtro club
       if (selectedClub !== 'ALL' && player.team !== selectedClub) return false;
-
-      // Filtro stato (libero o acquistato)
-      const isBought =
-        purchasedMap.has(player.id) || purchasedMap.has(player.name.toLowerCase());
-      if (selectedStatus === 'FREE' && isBought) return false;
-      if (selectedStatus === 'BOUGHT' && !isBought) return false;
-
-      // Filtro testo
-      if (term) {
-        const matchesName = player.name.toLowerCase().includes(term);
-        const matchesTeam = player.team.toLowerCase().includes(term);
-        if (!matchesName && !matchesTeam) return false;
-      }
-
-      return true;
+      return matchesSearchTerm(player);
     });
-  }, [players, searchTerm, selectedRole, selectedClub, selectedStatus, purchasedMap]);
+  }, [players, selectedRole, selectedClub, matchesSearchTerm]);
+
+  const statusCounts = useMemo(() => {
+    let bought = 0;
+    for (const p of playersBeforeStatus) {
+      if (isPlayerBought(p)) bought += 1;
+    }
+    return {
+      ALL: playersBeforeStatus.length,
+      FREE: playersBeforeStatus.length - bought,
+      BOUGHT: bought,
+    };
+  }, [playersBeforeStatus, isPlayerBought]);
+
+  // Conteggi dinamici per Ruolo (rispettando ricerca, club e stato)
+  const roleCounts = useMemo(() => {
+    const counts: Record<'ALL' | PlayerRole, number> = {
+      ALL: 0,
+      P: 0,
+      D: 0,
+      C: 0,
+      A: 0,
+    };
+
+    for (const player of players) {
+      if (selectedClub !== 'ALL' && player.team !== selectedClub) continue;
+      if (!matchesSearchTerm(player)) continue;
+      const bought = isPlayerBought(player);
+      if (selectedStatus === 'FREE' && bought) continue;
+      if (selectedStatus === 'BOUGHT' && !bought) continue;
+
+      counts.ALL += 1;
+      counts[player.role] += 1;
+    }
+
+    return counts;
+  }, [players, selectedClub, selectedStatus, matchesSearchTerm, isPlayerBought]);
+
+  // Conteggi dinamici per Club (rispettando ricerca, ruolo e stato)
+  const clubCounts = useMemo(() => {
+    const map = new Map<string, number>();
+    let total = 0;
+
+    for (const player of players) {
+      if (selectedRole !== 'ALL' && player.role !== selectedRole) continue;
+      if (!matchesSearchTerm(player)) continue;
+      const bought = isPlayerBought(player);
+      if (selectedStatus === 'FREE' && bought) continue;
+      if (selectedStatus === 'BOUGHT' && !bought) continue;
+
+      total += 1;
+      if (player.team) {
+        map.set(player.team, (map.get(player.team) || 0) + 1);
+      }
+    }
+
+    return { map, total };
+  }, [players, selectedRole, selectedStatus, matchesSearchTerm, isPlayerBought]);
+
+  // Filtraggio finale lista calciatori
+  const filteredPlayers = useMemo(() => {
+    if (selectedStatus === 'ALL') return playersBeforeStatus;
+    return playersBeforeStatus.filter((player) => {
+      const bought = isPlayerBought(player);
+      return selectedStatus === 'FREE' ? !bought : bought;
+    });
+  }, [playersBeforeStatus, selectedStatus, isPlayerBought]);
+
+  const filteredBreakdown = useMemo(() => {
+    let bought = 0;
+    for (const p of filteredPlayers) {
+      if (isPlayerBought(p)) bought += 1;
+    }
+    return {
+      bought,
+      free: filteredPlayers.length - bought,
+    };
+  }, [filteredPlayers, isPlayerBought]);
+
+  const hasActiveFilters = Boolean(
+    normalizedSearch || selectedClub !== 'ALL' || selectedRole !== 'ALL' || selectedStatus !== 'ALL'
+  );
+
+  const resetFilters = () => {
+    setSearchTerm('');
+    setSelectedClub('ALL');
+    setSelectedRole('ALL');
+    setSelectedStatus('ALL');
+  };
 
   if (isLoadingData || !isLoggedIn) {
     return <ListoneSkeleton />;
@@ -202,8 +310,8 @@ export default function ListonePage() {
             Listone Calciatori Serie A
           </h1>
           <p className="text-xs sm:text-sm text-slate-400 mt-0.5">
-            {players.length} calciatori caricati · {activeRosterCount} in rosa ·{' '}
-            <span className="text-emerald-400 font-semibold">{freePlayersCount} svincolati / liberi</span>
+            {globalCounts.total} calciatori caricati · {globalCounts.bought} in rosa ·{' '}
+            <span className="text-emerald-400 font-semibold">{globalCounts.free} svincolati / liberi</span>
           </p>
         </div>
 
@@ -339,10 +447,10 @@ export default function ListonePage() {
               onChange={(e) => setSelectedClub(e.target.value)}
               className="w-full px-3 py-2 text-xs sm:text-sm rounded-xl border border-slate-700 bg-slate-900 text-white focus:outline-none focus:border-indigo-500"
             >
-              <option value="ALL">Tutti i Club Serie A</option>
+              <option value="ALL">Tutti i Club Serie A ({clubCounts.total})</option>
               {allClubs.map((club) => (
                 <option key={club} value={club}>
-                  {club}
+                  {club} ({clubCounts.map.get(club) || 0})
                 </option>
               ))}
             </select>
@@ -363,7 +471,7 @@ export default function ListonePage() {
                   key={r}
                   type="button"
                   onClick={() => setSelectedRole(r)}
-                  className={`px-3 py-1.5 rounded-xl text-xs font-bold whitespace-nowrap transition-all ${
+                  className={`px-3 py-1.5 rounded-xl text-xs font-bold whitespace-nowrap transition-all flex items-center gap-1.5 ${
                     isSelected
                       ? isAll
                         ? 'bg-indigo-600 text-white shadow-md shadow-indigo-600/30'
@@ -371,7 +479,16 @@ export default function ListonePage() {
                       : 'bg-slate-850 border border-slate-750 text-slate-300 hover:text-white'
                   }`}
                 >
-                  {isAll ? 'Tutti i Ruoli' : `${r} - ${badge?.label}`}
+                  <span>{isAll ? 'Tutti i Ruoli' : `${r} - ${badge?.label}`}</span>
+                  <span
+                    className={`text-[10px] px-1.5 py-0.2 rounded-full font-semibold ${
+                      isSelected
+                        ? 'bg-black/25 text-current'
+                        : 'bg-slate-900/90 text-slate-400 border border-slate-700/70'
+                    }`}
+                  >
+                    {roleCounts[r]}
+                  </span>
                 </button>
               );
             })}
@@ -382,13 +499,16 @@ export default function ListonePage() {
             <button
               type="button"
               onClick={() => setSelectedStatus('ALL')}
-              className={`px-3 py-1 rounded-lg text-xs font-semibold whitespace-nowrap transition-all ${
+              className={`px-3 py-1 rounded-lg text-xs font-semibold whitespace-nowrap flex items-center gap-1.5 transition-all ${
                 selectedStatus === 'ALL'
                   ? 'bg-slate-750 text-white shadow-sm'
                   : 'text-slate-400 hover:text-white'
               }`}
             >
-              Tutti
+              <span>Tutti</span>
+              <span className="text-[10px] px-1.5 py-0.2 rounded-full bg-slate-950/70 border border-slate-700 text-slate-300">
+                {statusCounts.ALL}
+              </span>
             </button>
             <button
               type="button"
@@ -402,7 +522,7 @@ export default function ListonePage() {
               <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
               <span>Svincolati / Liberi</span>
               <span className="text-[10px] px-1.5 py-0.2 rounded-full bg-emerald-950/60 border border-emerald-500/30 text-emerald-300">
-                {freePlayersCount}
+                {statusCounts.FREE}
               </span>
             </button>
             <button
@@ -417,10 +537,52 @@ export default function ListonePage() {
               <CheckCircle2 className="h-3 w-3" />
               <span>In Rosa</span>
               <span className="text-[10px] px-1.5 py-0.2 rounded-full bg-indigo-950/60 border border-indigo-500/30 text-indigo-300">
-                {activeRosterCount}
+                {statusCounts.BOUGHT}
               </span>
             </button>
           </div>
+        </div>
+
+        {/* Riepilogo risultati filtrati sul totale */}
+        <div className="flex flex-wrap items-center justify-between gap-2 pt-2.5 border-t border-slate-800/80 text-xs">
+          <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-slate-400">
+            <Filter className="h-3.5 w-3.5 text-indigo-400 shrink-0" />
+            <span>
+              Mostrati{' '}
+              <strong className={hasActiveFilters ? 'text-indigo-300' : 'text-white'}>
+                {filteredPlayers.length}
+              </strong>{' '}
+              su <strong className="text-slate-200">{globalCounts.total}</strong> calciatori
+              {hasActiveFilters && globalCounts.total > 0 && (
+                <span className="ml-1 text-slate-500">
+                  ({Math.round((filteredPlayers.length / globalCounts.total) * 100)}%)
+                </span>
+              )}
+            </span>
+            {selectedStatus === 'ALL' && (
+              <>
+                <span className="text-slate-600">·</span>
+                <span className="text-emerald-400/90 font-medium">
+                  {filteredBreakdown.free} svincolati
+                </span>
+                <span className="text-slate-600">·</span>
+                <span className="text-indigo-300/90 font-medium">
+                  {filteredBreakdown.bought} in rosa
+                </span>
+              </>
+            )}
+          </div>
+
+          {hasActiveFilters && (
+            <button
+              type="button"
+              onClick={resetFilters}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 transition-colors"
+            >
+              <RotateCcw className="h-3 w-3 text-slate-400" />
+              <span>Resetta filtri</span>
+            </button>
+          )}
         </div>
       </div>
 
@@ -444,22 +606,44 @@ export default function ListonePage() {
               {filteredPlayers.length === 0 ? (
                 <tr>
                   <td colSpan={currentUser.isAdmin ? 6 : 5} className="py-12 text-center text-slate-400">
-                    Nessun calciatore corrisponde ai filtri selezionati.
+                    <div className="space-y-3">
+                      <p>Nessun calciatore corrisponde ai filtri selezionati.</p>
+                      {hasActiveFilters && (
+                        <button
+                          type="button"
+                          onClick={resetFilters}
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 transition-colors"
+                        >
+                          <RotateCcw className="h-3.5 w-3.5" />
+                          <span>Resetta filtri</span>
+                        </button>
+                      )}
+                    </div>
                   </td>
                 </tr>
               ) : (
                 filteredPlayers.map((player) => {
                   const purchasedInfo =
                     purchasedMap.get(player.id) ||
-                    purchasedMap.get(player.name.toLowerCase());
+                    purchasedMap.get(player.name.toLowerCase().trim());
+                  const releasedInfo =
+                    !purchasedInfo
+                      ? releasedMap.get(player.id) ||
+                        releasedMap.get(player.name.toLowerCase().trim())
+                      : undefined;
                   const isPurchased = Boolean(purchasedInfo);
+                  const isRepairPurchased = purchasedInfo?.session === 'repair';
                   const badge = getRoleBadgeStyles(player.role);
 
                   return (
                     <tr
                       key={player.id}
-                      className={`hover:bg-slate-850/50 transition-colors ${
-                        isPurchased ? 'opacity-60 bg-slate-900/30' : ''
+                      className={`transition-colors ${
+                        isRepairPurchased
+                          ? 'bg-sky-950/25 hover:bg-sky-950/35'
+                          : isPurchased
+                          ? 'opacity-60 bg-slate-900/30 hover:bg-slate-850/50'
+                          : 'hover:bg-slate-850/50'
                       }`}
                     >
                       {/* Ruolo */}
@@ -473,8 +657,13 @@ export default function ListonePage() {
 
                       {/* Nome */}
                       <td className="py-3 px-4 font-bold text-white">
-                        <div className="flex items-center gap-1.5">
+                        <div className="flex items-center gap-1.5 flex-wrap">
                           <span>{player.name}</span>
+                          {isRepairPurchased && (
+                            <span className="text-[9px] px-1.5 py-0.2 rounded-md bg-sky-500/25 text-sky-200 border border-sky-400/45 font-bold">
+                              ❄️ Gennaio
+                            </span>
+                          )}
                           {player.is_custom && (
                             <span className="text-[9px] px-1.5 py-0.2 rounded bg-purple-500/20 text-purple-300 border border-purple-500/30">
                               Manuale
@@ -494,17 +683,35 @@ export default function ListonePage() {
                       {/* Stato Asta */}
                       <td className="py-3 px-4">
                         {isPurchased ? (
-                          <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-semibold bg-indigo-500/10 text-indigo-300 border border-indigo-500/20">
-                            <CheckCircle2 className="h-3.5 w-3.5 text-indigo-400" />
+                          <span
+                            className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-semibold border ${
+                              isRepairPurchased
+                                ? 'bg-sky-500/20 text-sky-200 border-sky-400/45'
+                                : 'bg-indigo-500/10 text-indigo-300 border-indigo-500/20'
+                            }`}
+                          >
+                            <CheckCircle2
+                              className={`h-3.5 w-3.5 ${
+                                isRepairPurchased ? 'text-sky-300' : 'text-indigo-400'
+                              }`}
+                            />
                             <span>
+                              {isRepairPurchased ? '❄️ ' : ''}
                               {purchasedInfo?.teamName} ({purchasedInfo?.price} FM)
                             </span>
                           </span>
                         ) : (
-                          <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-semibold bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">
-                            <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
-                            <span>Svincolato</span>
-                          </span>
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-semibold bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">
+                              <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
+                              <span>Svincolato</span>
+                            </span>
+                            {releasedInfo && (
+                              <span className="text-[10px] px-2 py-0.5 rounded-md bg-rose-500/15 text-rose-300 border border-rose-500/25 font-medium">
+                                Ex {releasedInfo.teamName} (Gen.)
+                              </span>
+                            )}
+                          </div>
                         )}
                       </td>
 

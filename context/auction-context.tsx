@@ -151,6 +151,7 @@ interface AuctionContextType {
   ) => Promise<{ success: boolean; error?: string }>;
   removePlayerFromRoster: (rosterId: string) => Promise<boolean>;
   releasePlayerFromRoster: (rosterId: string, refundAmount: number) => Promise<boolean>;
+  restoreReleasedPlayer: (rosterId: string) => Promise<{ success: boolean; error?: string }>;
   addRepairBonusToTeams: (amount: number) => Promise<void>;
   importHistoricalData: (newSeasons: Season[], newTeams: Team[], newRoster: RosterPlayer[]) => Promise<{ seasonsCount: number; rosterCount: number }>;
   updateRosterPrice: (rosterId: string, newPrice: number) => Promise<{ success: boolean; error?: string }>;
@@ -944,6 +945,79 @@ export function AuctionProvider({ children }: { children: React.ReactNode }) {
       return true;
     },
     [roster, supabaseConfigured, broadcastLocalChange, persistStateLocally]
+  );
+
+  // Azione: Annulla uno svincolo e ripristina il calciatore nella rosa della squadra
+  const restoreReleasedPlayer = useCallback(
+    async (rosterId: string): Promise<{ success: boolean; error?: string }> => {
+      const target = roster.find((r) => r.id === rosterId);
+      if (!target) return { success: false, error: 'Record calciatore non trovato.' };
+      if (!target.is_released) return { success: true };
+
+      const targetSeasonId = target.season_id || selectedSeasonId;
+      const targetSeasonRoster = roster.filter(
+        (r) => (!r.season_id && targetSeasonId === '2026-2027') || r.season_id === targetSeasonId
+      );
+
+      // Controlla che non sia stato nel frattempo riacquistato da un'altra squadra
+      const boughtElsewhere = targetSeasonRoster.some(
+        (r) =>
+          r.id !== target.id &&
+          !r.is_released &&
+          ((target.player_id && r.player_id === target.player_id) ||
+            r.player_name.toLowerCase().trim() === target.player_name.toLowerCase().trim())
+      );
+      if (boughtElsewhere) {
+        return {
+          success: false,
+          error: `"${target.player_name}" è già stato riacquistato in una rosa attiva in questa stagione.`,
+        };
+      }
+
+      const targetTeam = teams.find((t) => t.id === target.team_id);
+      if (targetTeam) {
+        // Calcola lo stato della squadra escludendo il rimborso di questo svincolo
+        const rosterWithoutThis = targetSeasonRoster.filter((r) => r.id !== target.id);
+        const simulatedStats = calculateTeamStats(targetTeam, rosterWithoutThis, league);
+        const validation = validatePurchase(simulatedStats, target.role, target.price);
+        if (!validation.valid) {
+          return {
+            success: false,
+            error: `Impossibile ripristinare: ${validation.error}`,
+          };
+        }
+      }
+
+      const updatedRoster = roster.map((r) =>
+        r.id === rosterId
+          ? {
+              ...r,
+              is_released: false,
+              refund_amount: 0,
+              released_at: null,
+            }
+          : r
+      );
+
+      setRoster(updatedRoster);
+      broadcastLocalChange({ roster: updatedRoster });
+      persistStateLocally({ roster: updatedRoster });
+
+      if (supabaseConfigured) {
+        const supabase = createClient();
+        await supabase
+          .from('roster_players')
+          .update({
+            is_released: false,
+            refund_amount: 0,
+            released_at: null,
+          })
+          .eq('id', rosterId);
+      }
+
+      return { success: true };
+    },
+    [roster, teams, league, selectedSeasonId, supabaseConfigured, broadcastLocalChange, persistStateLocally]
   );
 
   // Azione: Assegna un bonus di crediti per la sessione di riparazione a tutte le squadre attive
@@ -1881,6 +1955,7 @@ export function AuctionProvider({ children }: { children: React.ReactNode }) {
         updateRosterPlayer,
         removePlayerFromRoster,
         releasePlayerFromRoster,
+        restoreReleasedPlayer,
         addRepairBonusToTeams,
         importHistoricalData,
         updateRosterPrice,

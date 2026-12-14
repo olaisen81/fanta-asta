@@ -1,7 +1,21 @@
 'use client';
 
 import React, { useState } from 'react';
-import { X, Shield, Users, Coins, UserMinus, Plus, Edit3, Trash2 } from 'lucide-react';
+import Link from 'next/link';
+import {
+  X,
+  Shield,
+  Users,
+  Coins,
+  UserMinus,
+  Plus,
+  Edit3,
+  Trash2,
+  Snowflake,
+  ArrowDownLeft,
+  ArrowUpRight,
+  Undo2,
+} from 'lucide-react';
 import { Team, RosterPlayer, PlayerRole } from '../../lib/supabase/types';
 import { getRoleBadgeStyles, formatCredits, formatManagerNames } from '../../lib/fantacalcio/calculator';
 import { useAuction } from '../../context/auction-context';
@@ -16,11 +30,21 @@ interface TeamRosterModalProps {
 }
 
 export function TeamRosterModal({ teamId, onClose }: TeamRosterModalProps) {
-  const { teams, roster, teamsStats, currentUser } = useAuction();
+  const {
+    teams,
+    roster,
+    seasons,
+    selectedSeasonId,
+    teamsStats,
+    currentUser,
+    restoreReleasedPlayer,
+  } = useAuction();
   const [svincoloTarget, setSvincoloTarget] = useState<RosterPlayer | null>(null);
   const [editingPlayer, setEditingPlayer] = useState<RosterPlayer | null>(null);
   const [deletingPlayer, setDeletingPlayer] = useState<RosterPlayer | null>(null);
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
+  const [restoringId, setRestoringId] = useState<string | null>(null);
+  const [restoreError, setRestoreError] = useState<string | null>(null);
 
   if (!teamId) return null;
 
@@ -28,8 +52,31 @@ export function TeamRosterModal({ teamId, onClose }: TeamRosterModalProps) {
   const stats = teamsStats.find((s) => s.team.id === teamId);
   if (!team || !stats) return null;
 
-  const teamRoster = roster.filter((r) => r.team_id === teamId);
+  const activeSeasonId =
+    seasons.find((s) => s.is_current)?.id || selectedSeasonId || '2026-2027';
+
+  const teamRoster = roster.filter(
+    (r) =>
+      r.team_id === teamId &&
+      (!r.season_id || r.season_id === activeSeasonId)
+  );
   const releasedPlayers = teamRoster.filter((r) => r.is_released);
+  const repairAcquiredPlayers = teamRoster.filter(
+    (r) => r.session === 'repair' && !r.is_released
+  );
+
+  const handleRestoreReleased = async (rosterPlayerId: string) => {
+    try {
+      setRestoringId(rosterPlayerId);
+      setRestoreError(null);
+      const res = await restoreReleasedPlayer(rosterPlayerId);
+      if (!res.success && res.error) {
+        setRestoreError(res.error);
+      }
+    } finally {
+      setRestoringId(null);
+    }
+  };
 
   const roles: PlayerRole[] = ['P', 'D', 'C', 'A'];
 
@@ -128,21 +175,33 @@ export function TeamRosterModal({ teamId, onClose }: TeamRosterModalProps) {
                     </div>
                   ) : (
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                      {activeRolePlayers.map((p) => (
+                      {activeRolePlayers.map((p) => {
+                        const isRepair = p.session === 'repair';
+                        return (
                         <div
                           key={p.id}
-                          className="flex items-center justify-between p-2 rounded-xl bg-slate-950/80 border border-slate-800 text-xs hover:border-slate-700 transition-colors"
+                          className={`flex items-center justify-between p-2 rounded-xl border text-xs transition-all ${
+                            isRepair
+                              ? 'bg-sky-950/45 border-sky-400/55 shadow-sm shadow-sky-950/50 ring-1 ring-sky-400/20 hover:border-sky-300/75'
+                              : 'bg-slate-950/80 border-slate-800 hover:border-slate-700'
+                          }`}
                         >
                           <div className="min-w-0 pr-2 flex-1">
                             <div className="font-bold text-white truncate flex items-center gap-1.5">
-                              <span>{p.player_name}</span>
-                              {p.session === 'repair' && (
-                                <span className="text-[9px] px-1 py-0.2 rounded bg-sky-500/20 text-sky-300 font-medium">
-                                  Gennaio
+                              <span className="truncate">{p.player_name}</span>
+                              {isRepair && (
+                                <span className="inline-flex items-center gap-0.5 text-[9px] px-1.5 py-0.2 rounded-md bg-sky-500/25 text-sky-200 border border-sky-400/45 font-bold shrink-0">
+                                  ❄️ Gennaio
                                 </span>
                               )}
                             </div>
-                            <div className="text-[10px] text-slate-400 truncate">{p.serie_a_team}</div>
+                            <div
+                              className={`text-[10px] truncate ${
+                                isRepair ? 'text-sky-200/75' : 'text-slate-400'
+                              }`}
+                            >
+                              {p.serie_a_team}
+                            </div>
                           </div>
 
                           <div className="flex items-center gap-2 shrink-0">
@@ -179,54 +238,150 @@ export function TeamRosterModal({ teamId, onClose }: TeamRosterModalProps) {
                             )}
                           </div>
                         </div>
-                      ))}
+                        );
+                      })}
                     </div>
                   )}
                 </div>
               );
             })}
 
-            {/* Svincolati (se presenti) */}
-            {releasedPlayers.length > 0 && (
-              <div className="rounded-2xl border border-rose-950/40 bg-rose-950/10 p-3 sm:p-4 space-y-2">
-                <div className="flex items-center justify-between border-b border-rose-900/30 pb-2">
+            {/* Riepilogo Movimenti Mercato di Gennaio (Usciti vs Entrati) */}
+            {(releasedPlayers.length > 0 || repairAcquiredPlayers.length > 0) && (
+              <div className="rounded-2xl border border-sky-500/35 bg-sky-950/15 p-3 sm:p-4 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-sky-500/25 pb-2">
                   <div className="flex items-center gap-2">
-                    <UserMinus className="h-4 w-4 text-rose-400" />
-                    <span className="font-bold text-xs text-rose-300">
-                      Calciatori Svincolati a Gennaio ({releasedPlayers.length})
+                    <Snowflake className="h-4 w-4 text-sky-400" />
+                    <span className="font-bold text-xs text-sky-200">
+                      Log Mercato di Gennaio ({releasedPlayers.length} usciti ·{' '}
+                      {repairAcquiredPlayers.length} entrati)
                     </span>
                   </div>
-                  <span className="text-xs text-emerald-400 font-semibold">
-                    Totale Rimborsato: +{stats.refunds} FM
-                  </span>
+                  <Link
+                    href={`/mercato-gennaio?team=${encodeURIComponent(team.id)}`}
+                    onClick={onClose}
+                    className="text-[11px] font-semibold text-sky-400 hover:text-sky-300 hover:underline"
+                  >
+                    Apri log completo →
+                  </Link>
                 </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                  {releasedPlayers.map((p) => {
-                    const badge = getRoleBadgeStyles(p.role);
-                    return (
-                      <div
-                        key={p.id}
-                        className="flex items-center justify-between p-2 rounded-xl bg-slate-950/60 border border-rose-950/40 text-xs opacity-75"
-                      >
-                        <div className="flex items-center gap-2 min-w-0">
-                          <span
-                            className={`h-5 w-5 rounded font-bold text-[10px] flex items-center justify-center border shrink-0 ${badge.bg} ${badge.text} ${badge.border}`}
-                          >
-                            {p.role}
-                          </span>
-                          <div className="min-w-0">
-                            <div className="font-medium text-slate-300 line-through truncate">
-                              {p.player_name}
-                            </div>
-                            <div className="text-[10px] text-slate-500">
-                              Pagato: {p.price} FM · Rimborsato: +{p.refund_amount || 0} FM
-                            </div>
-                          </div>
-                        </div>
+                {restoreError && (
+                  <div className="p-2 rounded-xl bg-rose-500/15 border border-rose-500/30 text-[11px] text-rose-300">
+                    {restoreError}
+                  </div>
+                )}
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  {/* Svincolati / Ceduti */}
+                  <div className="rounded-xl border border-rose-500/25 bg-rose-950/15 p-2.5 space-y-2">
+                    <div className="flex items-center justify-between text-[11px] font-bold">
+                      <span className="text-rose-300 flex items-center gap-1">
+                        <ArrowUpRight className="h-3.5 w-3.5" />
+                        Dati via ({releasedPlayers.length})
+                      </span>
+                      <span className="text-emerald-400">+{stats.refunds} FM</span>
+                    </div>
+
+                    {releasedPlayers.length === 0 ? (
+                      <div className="text-[11px] text-slate-500 italic py-1">
+                        Nessuno svincolo
                       </div>
-                    );
-                  })}
+                    ) : (
+                      <div className="space-y-1.5">
+                        {releasedPlayers.map((p) => {
+                          const badge = getRoleBadgeStyles(p.role);
+                          return (
+                            <div
+                              key={p.id}
+                              className="flex items-center justify-between gap-1.5 p-2 rounded-lg bg-slate-950/70 border border-rose-950/50 text-xs"
+                            >
+                              <div className="flex items-center gap-2 min-w-0">
+                                <span
+                                  className={`h-5 w-5 rounded font-bold text-[10px] flex items-center justify-center border shrink-0 ${badge.bg} ${badge.text} ${badge.border}`}
+                                >
+                                  {p.role}
+                                </span>
+                                <div className="min-w-0">
+                                  <div className="font-medium text-rose-200 line-through truncate">
+                                    {p.player_name}
+                                  </div>
+                                  <div className="text-[10px] text-slate-400">
+                                    Pagato {p.price} FM · Rimborso{' '}
+                                    <span className="text-emerald-400 font-semibold">
+                                      +{p.refund_amount || 0} FM
+                                    </span>
+                                  </div>
+                                </div>
+                              </div>
+
+                              {currentUser.isAdmin && (
+                                <button
+                                  type="button"
+                                  disabled={restoringId === p.id}
+                                  onClick={() => handleRestoreReleased(p.id)}
+                                  className="p-1 rounded-lg text-slate-400 hover:text-amber-300 hover:bg-amber-500/15 transition-colors shrink-0 disabled:opacity-40"
+                                  title="Annulla svincolo e ripristina in rosa"
+                                >
+                                  <Undo2 className="h-3.5 w-3.5" />
+                                </button>
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Acquistati a Gennaio */}
+                  <div className="rounded-xl border border-sky-500/35 bg-sky-950/25 p-2.5 space-y-2">
+                    <div className="flex items-center justify-between text-[11px] font-bold">
+                      <span className="text-sky-300 flex items-center gap-1">
+                        <ArrowDownLeft className="h-3.5 w-3.5" />
+                        Acquistati ({repairAcquiredPlayers.length})
+                      </span>
+                      <span className="text-amber-400">
+                        -{repairAcquiredPlayers.reduce((sum, p) => sum + p.price, 0)} FM
+                      </span>
+                    </div>
+
+                    {repairAcquiredPlayers.length === 0 ? (
+                      <div className="text-[11px] text-slate-500 italic py-1">
+                        Nessun acquisto a gennaio
+                      </div>
+                    ) : (
+                      <div className="space-y-1.5">
+                        {repairAcquiredPlayers.map((p) => {
+                          const badge = getRoleBadgeStyles(p.role);
+                          return (
+                            <div
+                              key={p.id}
+                              className="flex items-center justify-between gap-1.5 p-2 rounded-lg bg-sky-950/45 border border-sky-500/35 text-xs"
+                            >
+                              <div className="flex items-center gap-2 min-w-0">
+                                <span
+                                  className={`h-5 w-5 rounded font-bold text-[10px] flex items-center justify-center border shrink-0 ${badge.bg} ${badge.text} ${badge.border}`}
+                                >
+                                  {p.role}
+                                </span>
+                                <div className="min-w-0">
+                                  <div className="font-bold text-white truncate">
+                                    {p.player_name}
+                                  </div>
+                                  <div className="text-[10px] text-sky-200/75 truncate">
+                                    {p.serie_a_team}
+                                  </div>
+                                </div>
+                              </div>
+                              <span className="font-extrabold text-amber-400 shrink-0">
+                                -{p.price} FM
+                              </span>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
                 </div>
               </div>
             )}

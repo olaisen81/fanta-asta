@@ -21,6 +21,7 @@ import {
   FileSpreadsheet,
   RotateCcw,
   Eye,
+  Snowflake,
 } from 'lucide-react';
 import { useAuction } from '../context/auction-context';
 import { formatManagerNames } from '../lib/fantacalcio/calculator';
@@ -36,6 +37,9 @@ export function Navbar() {
     isSupabaseActive,
     isLoadingData,
     teams,
+    roster,
+    seasons,
+    selectedSeasonId,
     loginAsUser,
     impersonateUser,
     stopImpersonating,
@@ -44,11 +48,31 @@ export function Navbar() {
   const [showRoleMenu, setShowRoleMenu] = useState(false);
   const [showMobileMenu, setShowMobileMenu] = useState(false);
 
+  const activeSeasonId =
+    seasons.find((s) => s.is_current)?.id || selectedSeasonId || '2026-2027';
+
+  const repairMovementsCount = roster.reduce((acc, r) => {
+    const matchesSeason =
+      r.season_id === activeSeasonId || (!r.season_id && activeSeasonId === '2026-2027');
+    if (!matchesSeason) return acc;
+    let count = 0;
+    if (r.session === 'repair') count += 1;
+    if (r.is_released) count += 1;
+    return acc + count;
+  }, 0);
+
   // Link di navigazione: 'Assegna Rose' e 'Gestione Squadre' sono riservate all'Admin
   const navLinks = [
     { href: '/', label: 'Assegna Rose', icon: UserPlus, adminOnly: true },
     { href: '/rose', label: 'Rose (10)', icon: Users, adminOnly: false },
     { href: '/listone', label: 'Listone 2026/27', icon: BookOpen, adminOnly: false },
+    {
+      href: '/mercato-gennaio',
+      label: 'Gennaio',
+      icon: Snowflake,
+      adminOnly: false,
+      badgeCount: repairMovementsCount,
+    },
     { href: '/storico', label: 'Storico', icon: History, adminOnly: false },
     { href: '/admin/squadre', label: 'Gestione Squadre', icon: Settings, adminOnly: true },
   ];
@@ -176,6 +200,11 @@ export function Navbar() {
                   >
                     <Icon className="h-4 w-4" />
                     <span>{link.label}</span>
+                    {typeof link.badgeCount === 'number' && link.badgeCount > 0 && (
+                      <span className="text-[10px] font-bold px-1.5 py-0.2 rounded-full bg-sky-500/20 text-sky-300 border border-sky-500/35">
+                        {link.badgeCount}
+                      </span>
+                    )}
                   </Link>
                 );
               })}
@@ -545,7 +574,9 @@ export function Navbar() {
                 ? 'grid-cols-3'
                 : visibleLinks.length === 4
                 ? 'grid-cols-4'
-                : 'grid-cols-5'
+                : visibleLinks.length === 5
+                ? 'grid-cols-5'
+                : 'grid-cols-6'
             } items-center justify-around`}
           >
             {visibleLinks.map((link) => {

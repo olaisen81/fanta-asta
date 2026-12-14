@@ -500,9 +500,21 @@ export default function ImportaStoricoPage() {
 
           {/* Season Selector Filter for Preview */}
           <div className="space-y-3">
-            <div className="flex items-center gap-2 text-xs font-semibold text-slate-300">
-              <Calendar className="h-4 w-4 text-indigo-400" />
-              <span>Seleziona la stagione da ispezionare:</span>
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-semibold text-slate-300">
+              <div className="flex items-center gap-2">
+                <Calendar className="h-4 w-4 text-indigo-400" />
+                <span>Seleziona la stagione da ispezionare:</span>
+              </div>
+              <span className="text-[11px] font-normal text-slate-400">
+                Stagione selezionata:{' '}
+                <strong className="text-indigo-300">{filteredPreviewRoster.length}</strong> su{' '}
+                <strong className="text-slate-200">{parsedData.roster.length}</strong> calciatori nel file
+                {' · '}Visualizzati{' '}
+                <strong className="text-white">
+                  {Math.min(visibleCount, filteredPreviewRoster.length)}
+                </strong>{' '}
+                di {filteredPreviewRoster.length}
+              </span>
             </div>
 
             <div className="flex flex-wrap gap-2">

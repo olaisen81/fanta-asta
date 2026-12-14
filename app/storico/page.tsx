@@ -17,6 +17,8 @@ import {
   FileSpreadsheet,
   Coins,
   Shield,
+  RotateCcw,
+  Snowflake,
 } from 'lucide-react';
 import { useAuction } from '../../context/auction-context';
 import { getRoleBadgeStyles, formatCredits, formatManagerNames } from '../../lib/fantacalcio/calculator';
@@ -125,6 +127,76 @@ export default function StoricoPage() {
       topPlayer,
     };
   }, [seasonRoster]);
+
+  // Conteggi dinamici per i filtri della vista Rose Complete
+  const roleFilterCounts = useMemo(() => {
+    const counts: Record<'ALL' | PlayerRole, number> = {
+      ALL: 0,
+      P: 0,
+      D: 0,
+      C: 0,
+      A: 0,
+    };
+    for (const r of seasonRoster) {
+      if (selectedTeamFilter !== 'ALL' && r.team_id !== selectedTeamFilter) continue;
+      counts.ALL += 1;
+      if (counts[r.role] !== undefined) {
+        counts[r.role] += 1;
+      }
+    }
+    return counts;
+  }, [seasonRoster, selectedTeamFilter]);
+
+  const teamFilterCounts = useMemo(() => {
+    const map = new Map<string, number>();
+    let total = 0;
+    for (const r of seasonRoster) {
+      if (selectedRoleFilter !== 'ALL' && r.role !== selectedRoleFilter) continue;
+      total += 1;
+      map.set(r.team_id, (map.get(r.team_id) || 0) + 1);
+    }
+    return { map, total };
+  }, [seasonRoster, selectedRoleFilter]);
+
+  const displayedSeasonTeams = useMemo(() => {
+    return seasonTeams.filter(
+      (t) => selectedTeamFilter === 'ALL' || t.id === selectedTeamFilter
+    );
+  }, [seasonTeams, selectedTeamFilter]);
+
+  const filteredRosterSummary = useMemo(() => {
+    const teamIdSet = new Set(displayedSeasonTeams.map((t) => t.id));
+    let count = 0;
+    let activeCount = 0;
+    let activeSpent = 0;
+    for (const r of seasonRoster) {
+      if (!teamIdSet.has(r.team_id)) continue;
+      if (selectedRoleFilter !== 'ALL' && r.role !== selectedRoleFilter) continue;
+      count += 1;
+      if (!r.is_released) {
+        activeCount += 1;
+        activeSpent += r.price;
+      }
+    }
+    return { count, activeCount, activeSpent };
+  }, [seasonRoster, displayedSeasonTeams, selectedRoleFilter]);
+
+  const hasRosterFilters = selectedTeamFilter !== 'ALL' || selectedRoleFilter !== 'ALL';
+
+  const resetRosterFilters = () => {
+    setSelectedTeamFilter('ALL');
+    setSelectedRoleFilter('ALL');
+  };
+
+  // Totale calciatori unici presenti nell'intero archivio storico
+  const totalUniqueHistoricalPlayers = useMemo(() => {
+    const uniqueNames = new Set<string>();
+    for (const r of roster) {
+      const normalized = r.player_name.trim().toLowerCase();
+      if (normalized) uniqueNames.add(normalized);
+    }
+    return uniqueNames.size;
+  }, [roster]);
 
   // Ricerca globale carriera calciatore in tutte le stagioni
   const playerCareerResults = useMemo(() => {
@@ -249,6 +321,14 @@ export default function StoricoPage() {
 
         {/* Action buttons & Import CTA */}
         <div className="flex flex-wrap items-center gap-2">
+          <Link
+            href={`/mercato-gennaio?season=${encodeURIComponent(selectedSeasonId)}`}
+            className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-sky-500/15 hover:bg-sky-500/25 text-sky-300 border border-sky-500/35 text-xs font-bold transition-colors"
+          >
+            <Snowflake className="h-4 w-4 text-sky-400" />
+            <span>Log Gennaio</span>
+          </Link>
+
           {currentUser.isAdmin && (
             <Link
               href="/admin/importa-storico"
@@ -399,41 +479,97 @@ export default function StoricoPage() {
       {viewMode === 'rosters' && (
         <div className="space-y-6">
           {/* Filters Bar */}
-          <div className="flex flex-wrap items-center justify-between gap-3 p-3 rounded-2xl bg-slate-900/50 border border-slate-800">
-            {/* Team filter */}
-            <div className="flex items-center gap-2">
-              <span className="text-xs font-bold text-slate-400">Squadra:</span>
-              <select
-                value={selectedTeamFilter}
-                onChange={(e) => setSelectedTeamFilter(e.target.value)}
-                className="px-3 py-1.5 text-xs rounded-xl bg-slate-950 border border-slate-800 text-white focus:outline-none focus:border-amber-500"
-              >
-                <option value="ALL">Tutte le squadre ({seasonTeams.length})</option>
-                {seasonTeams.map((t) => (
-                  <option key={t.id} value={t.id}>
-                    {t.name} ({formatManagerNames(t)})
+          <div className="p-3 rounded-2xl bg-slate-900/50 border border-slate-800 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              {/* Team filter */}
+              <div className="flex items-center gap-2">
+                <span className="text-xs font-bold text-slate-400">Squadra:</span>
+                <select
+                  value={selectedTeamFilter}
+                  onChange={(e) => setSelectedTeamFilter(e.target.value)}
+                  className="px-3 py-1.5 text-xs rounded-xl bg-slate-950 border border-slate-800 text-white focus:outline-none focus:border-amber-500"
+                >
+                  <option value="ALL">
+                    Tutte le squadre ({seasonTeams.length} · {teamFilterCounts.total} calc.)
                   </option>
-                ))}
-              </select>
+                  {seasonTeams.map((t) => (
+                    <option key={t.id} value={t.id}>
+                      {t.name} ({formatManagerNames(t)}) — {teamFilterCounts.map.get(t.id) || 0} calc.
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              {/* Role filter */}
+              <div className="flex items-center gap-1.5 flex-wrap">
+                <span className="text-xs font-bold text-slate-400 mr-1">Ruolo:</span>
+                {(['ALL', 'P', 'D', 'C', 'A'] as const).map((r) => {
+                  const isSelected = selectedRoleFilter === r;
+                  return (
+                    <button
+                      key={r}
+                      type="button"
+                      onClick={() => setSelectedRoleFilter(r)}
+                      className={`h-7 px-2.5 rounded-lg text-xs font-bold border transition-colors flex items-center gap-1.5 ${
+                        isSelected
+                          ? 'bg-indigo-600 text-white border-indigo-500'
+                          : 'bg-slate-950 text-slate-400 border-slate-800 hover:text-white'
+                      }`}
+                    >
+                      <span>{r === 'ALL' ? 'Tutti' : r}</span>
+                      <span
+                        className={`text-[10px] px-1.5 py-0.2 rounded-full font-semibold ${
+                          isSelected
+                            ? 'bg-black/25 text-white'
+                            : 'bg-slate-900 text-slate-400 border border-slate-800'
+                        }`}
+                      >
+                        {roleFilterCounts[r]}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
             </div>
 
-            {/* Role filter */}
-            <div className="flex items-center gap-1.5">
-              <span className="text-xs font-bold text-slate-400 mr-1">Ruolo:</span>
-              {(['ALL', 'P', 'D', 'C', 'A'] as const).map((r) => (
+            {/* Riepilogo risultati filtrati sul totale */}
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-2.5 border-t border-slate-800/80 text-xs">
+              <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-slate-400">
+                <Filter className="h-3.5 w-3.5 text-indigo-400 shrink-0" />
+                <span>
+                  Mostrati{' '}
+                  <strong className={hasRosterFilters ? 'text-indigo-300' : 'text-white'}>
+                    {filteredRosterSummary.count}
+                  </strong>{' '}
+                  su <strong className="text-slate-200">{seasonRoster.length}</strong> calciatori
+                </span>
+                <span className="text-slate-600">·</span>
+                <span>
+                  <strong className={hasRosterFilters ? 'text-indigo-300' : 'text-white'}>
+                    {displayedSeasonTeams.length}
+                  </strong>{' '}
+                  su <strong className="text-slate-200">{seasonTeams.length}</strong> squadre
+                </span>
+                {hasRosterFilters && (
+                  <>
+                    <span className="text-slate-600">·</span>
+                    <span className="text-amber-400 font-semibold">
+                      Spesa filtrata: {filteredRosterSummary.activeSpent} FM
+                    </span>
+                  </>
+                )}
+              </div>
+
+              {hasRosterFilters && (
                 <button
-                  key={r}
                   type="button"
-                  onClick={() => setSelectedRoleFilter(r)}
-                  className={`h-7 px-2.5 rounded-lg text-xs font-bold border transition-colors ${
-                    selectedRoleFilter === r
-                      ? 'bg-indigo-600 text-white border-indigo-500'
-                      : 'bg-slate-950 text-slate-400 border-slate-800 hover:text-white'
-                  }`}
+                  onClick={resetRosterFilters}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 transition-colors"
                 >
-                  {r === 'ALL' ? 'Tutti' : r}
+                  <RotateCcw className="h-3 w-3 text-slate-400" />
+                  <span>Resetta filtri</span>
                 </button>
-              ))}
+              )}
             </div>
           </div>
 
@@ -463,13 +599,10 @@ export default function StoricoPage() {
           ) : (
             /* Teams Grid */
             <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-              {seasonTeams
-                .filter((t) => selectedTeamFilter === 'ALL' || t.id === selectedTeamFilter)
-                .map((team) => {
-                  const teamPlayers = seasonRoster.filter(
-                    (r) =>
-                      r.team_id === team.id &&
-                      (selectedRoleFilter === 'ALL' || r.role === selectedRoleFilter)
+              {displayedSeasonTeams.map((team) => {
+                  const allTeamPlayers = seasonRoster.filter((r) => r.team_id === team.id);
+                  const teamPlayers = allTeamPlayers.filter(
+                    (r) => selectedRoleFilter === 'ALL' || r.role === selectedRoleFilter
                   );
 
                   const activePlayers = teamPlayers.filter((r) => !r.is_released);
@@ -483,11 +616,20 @@ export default function StoricoPage() {
                       {/* Team Header */}
                       <div className="flex items-center justify-between border-b border-slate-800/80 pb-3">
                         <div>
-                          <h3 className="font-extrabold text-base text-white">{team.name}</h3>
+                          <h3 className="font-extrabold text-base text-white flex items-center gap-2">
+                            <span>{team.name}</span>
+                            <span className="text-[11px] font-semibold px-2 py-0.5 rounded-full bg-slate-950 border border-slate-800 text-slate-300">
+                              {selectedRoleFilter !== 'ALL'
+                                ? `${teamPlayers.length}/${allTeamPlayers.length}`
+                                : `${allTeamPlayers.length} calc.`}
+                            </span>
+                          </h3>
                           <p className="text-xs text-slate-400">{formatManagerNames(team)}</p>
                         </div>
                         <div className="text-right">
-                          <div className="text-xs text-slate-400">Spesa rosa:</div>
+                          <div className="text-xs text-slate-400">
+                            {selectedRoleFilter !== 'ALL' ? 'Spesa filtrata:' : 'Spesa rosa:'}
+                          </div>
                           <div className="font-black text-amber-400 text-sm">{spent} FM</div>
                         </div>
                       </div>
@@ -507,6 +649,8 @@ export default function StoricoPage() {
                                 className={`flex items-center justify-between p-2 rounded-xl text-xs transition-colors ${
                                   player.is_released
                                     ? 'bg-rose-950/20 border border-rose-900/30 opacity-70'
+                                    : player.session === 'repair'
+                                    ? 'bg-sky-950/40 border border-sky-400/50 shadow-sm shadow-sky-950/40'
                                     : 'bg-slate-950/60 hover:bg-slate-950 border border-slate-850'
                                 }`}
                               >
@@ -518,13 +662,18 @@ export default function StoricoPage() {
                                   </span>
                                   <div>
                                     <div
-                                      className={`font-bold ${
+                                      className={`font-bold flex items-center gap-1.5 ${
                                         player.is_released
                                           ? 'line-through text-slate-400'
                                           : 'text-white'
                                       }`}
                                     >
-                                      {player.player_name}
+                                      <span>{player.player_name}</span>
+                                      {player.session === 'repair' && !player.is_released && (
+                                        <span className="text-[9px] px-1.5 py-0.2 rounded-md bg-sky-500/25 text-sky-200 border border-sky-400/45 font-bold">
+                                          ❄️ Gennaio
+                                        </span>
+                                      )}
                                     </div>
                                     <div className="text-[10px] text-slate-400 flex items-center gap-1.5">
                                       <span>{player.serie_a_team}</span>
@@ -573,11 +722,20 @@ export default function StoricoPage() {
                 value={searchPlayerQuery}
                 onChange={(e) => setSearchPlayerQuery(e.target.value)}
                 placeholder="Es. Lautaro, Vlahovic, Dybala, Barella, Osimhen..."
-                className="w-full pl-10 pr-4 py-3 rounded-2xl bg-slate-950 border border-slate-800 text-white placeholder:text-slate-500 text-sm focus:outline-none focus:border-amber-500"
+                className="w-full pl-10 pr-10 py-3 rounded-2xl bg-slate-950 border border-slate-800 text-white placeholder:text-slate-500 text-sm focus:outline-none focus:border-amber-500"
               />
+              {searchPlayerQuery && (
+                <button
+                  type="button"
+                  onClick={() => setSearchPlayerQuery('')}
+                  className="absolute right-3.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-white text-xs"
+                >
+                  ✕
+                </button>
+              )}
             </div>
             <p className="text-[11px] text-slate-400">
-              Cerca tra tutte le stagioni caricate per confrontare prezzo medio, offerta record e
+              Cerca tra tutte le stagioni caricate ({totalUniqueHistoricalPlayers} calciatori unici in archivio) per confrontare prezzo medio, offerta record e
               squadre che lo hanno acquistato nel corso degli anni.
             </p>
           </div>
@@ -585,8 +743,27 @@ export default function StoricoPage() {
           {/* Results */}
           {searchPlayerQuery.trim().length >= 2 && (
             <div className="space-y-4">
-              <div className="text-xs font-bold text-slate-400">
-                Trovati {playerCareerResults.length} calciatori corrispondenti:
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-400">
+                <div className="flex items-center gap-1.5 font-semibold">
+                  <Filter className="h-3.5 w-3.5 text-indigo-400" />
+                  <span>
+                    Trovati <strong className="text-indigo-300">{playerCareerResults.length}</strong> su{' '}
+                    <strong className="text-slate-200">{totalUniqueHistoricalPlayers}</strong> calciatori in archivio
+                    {playerCareerResults.length > 0 && (
+                      <span className="ml-1 text-slate-500 font-normal">
+                        ({playerCareerResults.reduce((acc, p) => acc + p.appearances.length, 0)} presenze in asta)
+                      </span>
+                    )}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setSearchPlayerQuery('')}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 transition-colors"
+                >
+                  <RotateCcw className="h-3 w-3 text-slate-400" />
+                  <span>Pulisci ricerca</span>
+                </button>
               </div>
 
               {playerCareerResults.length === 0 ? (
